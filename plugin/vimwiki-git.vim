@@ -9,6 +9,8 @@ augroup vimwiki
   au BufRead ~/vimwiki/index.md :silent !git pull
   " After writing to any file in the wiki dir, add all files in the repo, commit and push
   au! BufWritePost ~/vimwiki/* call s:GitSync()
+  " Don't let Vim exit (and kill the job) until queued syncs are done
+  au VimLeavePre * call s:WaitForSync()
 augroup END
 
 " Async add/commit/push. Saves made while a sync is running are queued; since each sync does
@@ -26,12 +28,29 @@ function! s:GitSync() abort
   let s:pending = 0
   let s:output = []
   let l:cmd = 'git add . && (git diff --cached --quiet || git commit -m "Autocommit and push") && git push'
-  call job_start(['sh', '-c', l:cmd], {
+  let s:job = job_start(['sh', '-c', l:cmd], {
         \ 'cwd': expand('~/vimwiki'),
         \ 'out_cb': function('s:OnOutput'),
         \ 'err_cb': function('s:OnOutput'),
         \ 'exit_cb': function('s:OnExit'),
         \ })
+endfunction
+
+function! s:WaitForSync() abort
+  if !s:running && !s:pending
+    return
+  endif
+  echo 'vimwiki-git: waiting for sync to finish...'
+  let l:waited = 0
+  while (s:running || s:pending) && l:waited < 60000
+    call job_status(s:job)  " triggers exit_cb (which may start the queued run)
+    sleep 100m
+    let l:waited += 100
+  endwhile
+  if s:running || s:pending
+    echohl ErrorMsg | echomsg 'vimwiki-git: sync timed out, exiting anyway' | echohl None
+    sleep 2
+  endif
 endfunction
 
 function! s:OnOutput(channel, msg) abort
